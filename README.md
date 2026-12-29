@@ -54,6 +54,8 @@ curl.exe -X POST -H 'X-Admin-Token: dev-admin' -H 'Content-Type: application/jso
 
 ## 观测看板
 
+![观测看板：5 分钟窗口 979 请求 / 388 拒绝 / P95 50ms](docs/dashboard.png)
+
 `/metrics` 给的是单调递增的累计值，直接画图只有一条上升的直线，看不出"这一分钟发生了什么"。
 `app/observability.py` 每 5 秒对同一组计数器做一次差值采样，把增量写进**当前分钟**的 Redis Hash
 （`HINCRBY` + 1 小时 TTL，多实例同时上报同一分钟也不会互相覆盖），查询时按分钟读回还原序列，

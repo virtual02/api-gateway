@@ -1,7 +1,7 @@
 """测试夹具：真实 Redis（DB 15 隔离）+ 真实上游进程。
 
 网关自身用 ASGITransport 从公开入口进入，上游走真实 HTTP 回环，
-这样“网关拒绕了请求”可以被“上游到底收到多少”独立验证。
+这样“网关拒绝了请求”可以被“上游到底收到多少”独立验证。
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from pathlib import Path
 
 TEST_REDIS = "redis://127.0.0.1:6379/15"
 
-# 必须在导入应用之前固定环境，保证测试跑在 db15 与固定阀值上
+# 必须在导入应用之前固定环境，保证测试跑在 db15 与固定阈值上
 os.environ["GATEWAY_REDIS_URL"] = TEST_REDIS
 os.environ["GATEWAY_UPSTREAM"] = "http://127.0.0.1:9501"
 os.environ["GATEWAY_API_KEYS"] = "test-key:free,bad-plan:none"
@@ -27,6 +27,8 @@ os.environ["GATEWAY_ADMIN_TOKEN"] = "dev-admin"
 os.environ["GATEWAY_RATE"] = "100"
 os.environ["GATEWAY_BURST"] = "100"
 os.environ["GATEWAY_ALGORITHM"] = "token_bucket"
+# 观测采样默认 5s，测试里压到 0.2s，否则一个用例要等十几秒才有第二个点
+os.environ["GATEWAY_OBS_INTERVAL"] = "0.2"
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:

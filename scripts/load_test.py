@@ -55,7 +55,7 @@ def _hit(args: tuple[str, int, int, dict[str, str]]) -> dict[int, int]:
 
 def blast(url: str, total: int, procs: int, concurrency: int) -> tuple[float, Counter]:
     per = total // procs
-    codes: Counter = Counter()
+    codes: Counter[int] = Counter()
     with ProcessPoolExecutor(max_workers=procs) as pool:
         # 一次性并行提交预热任务，强制每个 worker 进程都完成 import 与 loop 创建，
         # 否则这部分开销会混进后续的计时里

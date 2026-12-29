@@ -11,12 +11,14 @@ import json
 import logging
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, Request
-from starlette.responses import JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-from app import metrics
+from app import metrics, observability
 from app.auth import Authenticator
 from app.breaker import CircuitBreaker
 from app.config import ADMIN_TOKEN, LIMIT_CONFIG_KEY, ROUTES, SETTINGS, resolve_route
@@ -26,6 +28,8 @@ from app.redis_client import close_redis, get_redis
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 access_log = logging.getLogger("gateway.access")
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 @asynccontextmanager
@@ -48,14 +52,21 @@ async def lifespan(app: FastAPI):
         limits=httpx.Limits(max_connections=256, max_keepalive_connections=128),
         follow_redirects=False,
     )
+    # 观测采样器：只读 Prometheus 累计值并写增量，失败不影响数据面
+    app.state.sampler = observability.DeltaSampler(
+        redis, SETTINGS.obs_interval_s, SETTINGS.obs_retention_s
+    )
+    app.state.sampler.start()
     try:
         yield
     finally:
+        await app.state.sampler.stop()
         await app.state.http.aclose()
         await close_redis()
 
 
 app = FastAPI(title="api-gateway", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 @app.get("/healthz")
@@ -103,6 +114,60 @@ async def gateway_status() -> JSONResponse:
                 for r in ROUTES
             ],
         }
+    )
+
+
+def _observer_ok(request: Request) -> bool:
+    """观测面与数据面隔离：序列与推送接口只认管理面令牌，业务 Key 拿不到。"""
+    token = request.headers.get("x-admin-token") or request.query_params.get("token")
+    return token == ADMIN_TOKEN
+
+
+@app.get("/dashboard")
+async def dashboard() -> Response:
+    """看板页面本身不含数据，令牌由页面从 URL 读出后随请求带上。"""
+    return FileResponse(STATIC_DIR / "dashboard.html")
+
+
+@app.get("/observability/series")
+async def observability_series(request: Request, minutes: int = 0) -> JSONResponse:
+    if not _observer_ok(request):
+        return JSONResponse({"error": "forbidden"}, status_code=403)
+    window = minutes or SETTINGS.obs_window_minutes
+    window = max(1, min(window, max(1, SETTINGS.obs_retention_s // 60)))
+    payload = await observability.collect_series(app.state.redis, window)
+    payload["breaker"] = await app.state.breaker.snapshot(SETTINGS.upstream_base)
+    payload["breaker"]["enabled"] = SETTINGS.breaker_enabled
+    payload["breaker"]["cooldown_s"] = SETTINGS.breaker_cooldown_s
+    payload["sampler"] = app.state.sampler.status()
+    payload["upstream"] = SETTINGS.upstream_base
+    payload["default_algorithm"] = SETTINGS.default_algorithm
+    return JSONResponse(payload)
+
+
+@app.get("/observability/stream")
+async def observability_stream(request: Request, minutes: int = 0) -> Response:
+    if not _observer_ok(request):
+        return JSONResponse({"error": "forbidden"}, status_code=403)
+    window = minutes or SETTINGS.obs_window_minutes
+    window = max(1, min(window, max(1, SETTINGS.obs_retention_s // 60)))
+    interval = max(1.0, SETTINGS.obs_interval_s * 2)
+
+    async def frames():
+        # 每帧补齐运行态字段，前端不必区分"首帧来自 fetch、后续来自推送"
+        async for payload in observability.stream(request, app.state.redis, window, interval):
+            payload["breaker"] = await app.state.breaker.snapshot(SETTINGS.upstream_base)
+            payload["breaker"]["enabled"] = SETTINGS.breaker_enabled
+            payload["breaker"]["cooldown_s"] = SETTINGS.breaker_cooldown_s
+            payload["sampler"] = app.state.sampler.status()
+            payload["upstream"] = SETTINGS.upstream_base
+            payload["default_algorithm"] = SETTINGS.default_algorithm
+            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        frames(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 

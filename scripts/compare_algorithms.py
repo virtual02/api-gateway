@@ -49,7 +49,7 @@ async def burst_pair(limiter: RateLimiter, algorithm: str, key: str) -> tuple[in
 
 
 async def steady_rate(limiter: RateLimiter, algorithm: str, key: str) -> int:
-    """按每秒 RATE 个、持绡 3 秒匀速打，观察是否有算法提前把请求拒掉。"""
+    """按每秒 RATE 个、持续 3 秒匀速打，观察是否有算法提前把请求拒掉。"""
     passed = 0
     for second in range(3):
         for i in range(RATE):
@@ -79,7 +79,7 @@ async def main() -> None:
         print(f"{algorithm:<16}{first:<14}{second:<14}{total:<10}{total / RATE:.2f} 倍")
 
     print()
-    print("场景二：匀速 100/秒持绡 3 秒（验证不会误伤正常流量）")
+    print("场景二：匀速 100/秒持续 3 秒（验证不会误伤正常流量）")
     print(f"{'算法':<16}{'放行数':<10}{'理论值':<10}{'偏差'}")
     for algorithm in ("fixed_window", "token_bucket", "sliding_window"):
         passed = await steady_rate(limiter, algorithm, f"cmp:steady:{algorithm}")

@@ -60,6 +60,10 @@ class Settings:
     auth_enabled: bool = True
     # 指标
     metrics_enabled: bool = True
+    # 观测：累计指标差分成分钟增量的采样周期、看板窗口、分钟桶保留时长
+    obs_interval_s: float = 5.0
+    obs_window_minutes: int = 15
+    obs_retention_s: int = 3600
 
     @property
     def breaker_cooldown_ms(self) -> int:
@@ -97,6 +101,9 @@ def load_settings() -> Settings:
         api_keys=api_keys,
         auth_enabled=_env("GATEWAY_AUTH", "true").lower() == "true",
         metrics_enabled=_env("GATEWAY_METRICS", "true").lower() == "true",
+        obs_interval_s=_env_float("GATEWAY_OBS_INTERVAL", 5.0),
+        obs_window_minutes=_env_int("GATEWAY_OBS_WINDOW", 15),
+        obs_retention_s=_env_int("GATEWAY_OBS_RETENTION", 3600),
     )
 
 

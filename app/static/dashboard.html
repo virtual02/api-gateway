@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>API Gateway · 观测看板</title>
+<script src="/static/vendor/echarts.min.js"></script>
+<style>
+  :root {
+    --bg: #0d1015;
+    --panel: #141922;
+    --panel-2: #171d27;
+    --line: #232c39;
+    --text: #dbe3ee;
+    --muted: #8b95a5;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --bad: #ef4444;
+    --accent: #2dd4bf;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.5 -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  header {
+    display: flex; align-items: center; gap: 16px;
+    padding: 14px 20px; border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #121722, #0d1015);
+  }
+  h1 { font-size: 15px; margin: 0; font-weight: 600; letter-spacing: .3px; }
+  h1 span { color: var(--accent); }
+  .sub { color: var(--muted); font-size: 11px; }
+  .spacer { flex: 1; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 5px 11px; border-radius: 999px;
+    background: var(--panel-2); border: 1px solid var(--line);
+    font-size: 11px; color: var(--muted);
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 8px rgba(34,197,94,.6); }
+  .dot.warn { background: var(--warn); box-shadow: 0 0 8px rgba(245,158,11,.6); }
+  .dot.bad { background: var(--bad); box-shadow: 0 0 8px rgba(239,68,68,.6); }
+  .kpis {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;
+    padding: 14px 20px 4px;
+  }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+    padding: 12px 14px;
+  }
+  .kpi .label { color: var(--muted); font-size: 11px; }
+  .kpi .value { font-size: 22px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .kpi .hint { color: var(--muted); font-size: 11px; margin-top: 2px; }
+  .grid {
+    display: grid; grid-template-columns: 2fr 1fr; gap: 12px;
+    padding: 12px 20px 20px;
+  }
+  .chart { height: 250px; }
+  .chart.short { height: 210px; }
+  .panel-title {
+    display: flex; align-items: baseline; gap: 8px;
+    font-size: 12px; color: var(--muted); margin-bottom: 6px;
+  }
+  .panel-title b { color: var(--text); font-size: 12.5px; font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; font-size: 11px; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .bar { height: 4px; border-radius: 2px; background: var(--accent); }
+  footer { color: var(--muted); font-size: 11px; padding: 0 20px 18px; }
+  .empty { color: var(--muted); font-size: 12px; padding: 30px 0; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>API Gateway <span>·</span> 观测看板</h1>
+  <span class="sub" id="upstream">upstream —</span>
+  <span class="spacer"></span>
+  <span class="pill"><span class="dot" id="breaker-dot"></span><span id="breaker-text">熔断状态 —</span></span>
+  <span class="pill" id="sampler-text">采样 —</span>
+  <span class="pill" id="conn-text"><span class="dot" id="conn-dot"></span><span id="conn-label">未连接</span></span>
+</header>
+
+<section class="kpis">
+  <div class="card kpi">
+    <div class="label">窗口请求数</div>
+    <div class="value" id="kpi-total">—</div>
+    <div class="hint" id="kpi-window">最近 15 分钟</div>
+  </div>
+  <div class="card kpi">
+    <div class="label">窗口拒绝数</div>
+    <div class="value" id="kpi-reject">—</div>
+    <div class="hint">限流 / 熔断 / 鉴权 / 无路由</div>
+  </div>
+  <div class="card kpi">
+    <div class="label">拒绝率</div>
+    <div class="value" id="kpi-reject-rate">—</div>
+    <div class="hint">拒绝数 ÷ 请求数</div>
+  </div>
+  <div class="card kpi">
+    <div class="label">延迟 P95</div>
+    <div class="value" id="kpi-p95">—</div>
+    <div class="hint">直方图桶差值还原，桶上界近似</div>
+  </div>
+</section>
+
+<section class="grid">
+  <div class="card">
+    <div class="panel-title"><b>吞吐</b><span>按状态类堆叠，req/min</span></div>
+    <div class="chart" id="chart-qps"></div>
+  </div>
+  <div class="card">
+    <div class="panel-title"><b>拒绝原因</b><span>窗口累计</span></div>
+    <div class="chart short" id="chart-reject"></div>
+  </div>
+  <div class="card">
+    <div class="panel-title"><b>延迟</b><span>P95 与平均，ms</span></div>
+    <div class="chart short" id="chart-latency"></div>
+  </div>
+  <div class="card">
+    <div class="panel-title"><b>路由用量</b><span>窗口累计</span></div>
+    <div id="route-table"><div class="empty">暂无数据</div></div>
+  </div>
+</section>
+
+<footer id="footer">每分钟一个数据点 · 采样间隔 5s · 数据保留 1 小时 · 通过 SSE 推送</footer>
+
+<script>
+const params = new URLSearchParams(location.search);
+const token = params.get('token') || '';
+const windowMinutes = Math.max(1, Math.min(parseInt(params.get('minutes') || '15', 10) || 15, 60));
+const palette = { '1xx': '#38bdf8', '2xx': '#22c55e', '3xx': '#a3e635', '4xx': '#f59e0b', '5xx': '#ef4444' };
+const baseText = { color: '#8b95a5', fontSize: 11 };
+const tooltip = {
+  trigger: 'axis',
+  backgroundColor: '#1b212b',
+  borderColor: '#2a3341',
+  textStyle: { color: '#dbe3ee', fontSize: 11 }
+};
+
+const qpsChart = echarts.init(document.getElementById('chart-qps'));
+const rejectChart = echarts.init(document.getElementById('chart-reject'));
+const latencyChart = echarts.init(document.getElementById('chart-latency'));
+window.addEventListener('resize', () => {
+  qpsChart.resize(); rejectChart.resize(); latencyChart.resize();
+});
+
+function renderQps(points) {
+  const labels = points.map(p => p.label);
+  const series = ['1xx', '2xx', '3xx', '4xx', '5xx'].map(cls => ({
+    name: cls,
+    type: 'bar',
+    stack: 'total',
+    barWidth: '52%',
+    itemStyle: { color: palette[cls] },
+    // 每分钟请求数：当前分钟还没走完，除以 60 会把最后一点压扁
+    data: points.map(p => ((p.classes || {})[cls] || 0))
+  }));
+  qpsChart.setOption({
+    backgroundColor: 'transparent',
+    animation: false,
+    grid: { left: 52, right: 14, top: 32, bottom: 22 },
+    legend: { top: 4, textStyle: baseText, itemWidth: 10, itemHeight: 8 },
+    tooltip: Object.assign({}, tooltip, { trigger: 'axis', axisPointer: { type: 'shadow' } }),
+    xAxis: {
+      type: 'category', data: labels,
+      axisLine: { lineStyle: { color: '#2a3341' } }, axisLabel: baseText
+    },
+    yAxis: {
+      type: 'value', name: 'req/min', nameTextStyle: baseText, minInterval: 1,
+      splitLine: { lineStyle: { color: '#1f2731' } }, axisLabel: baseText
+    },
+    series
+  }, true);
+}
+
+function renderReject(reasons) {
+  const data = (reasons || []).slice().reverse();
+  rejectChart.setOption({
+    backgroundColor: 'transparent',
+    animation: false,
+    grid: { left: 96, right: 34, top: 12, bottom: 12 },
+    tooltip,
+    xAxis: {
+      type: 'value', splitLine: { lineStyle: { color: '#1f2731' } }, axisLabel: baseText
+    },
+    yAxis: {
+      type: 'category', data: data.map(r => r.reason),
+      axisLine: { lineStyle: { color: '#2a3341' } }, axisLabel: baseText
+    },
+    series: [{
+      type: 'bar', barWidth: 12,
+      itemStyle: { color: '#ef4444', borderRadius: [0, 3, 3, 0] },
+      label: { show: true, position: 'right', color: '#8b95a5', fontSize: 11 },
+      data: data.map(r => r.count)
+    }]
+  }, true);
+  if (!data.length) {
+    rejectChart.clear();
+    rejectChart.setOption({
+      backgroundColor: 'transparent',
+      title: { text: '窗口内没有被拒绝的请求', left: 'center', top: 'middle',
+               textStyle: { color: '#8b95a5', fontSize: 12, fontWeight: 400 } }
+    });
+  }
+}
+
+function renderLatency(points) {
+  latencyChart.setOption({
+    backgroundColor: 'transparent',
+    animation: false,
+    grid: { left: 40, right: 14, top: 30, bottom: 22 },
+    legend: { top: 2, textStyle: baseText, itemWidth: 10, itemHeight: 8 },
+    tooltip,
+    xAxis: {
+      type: 'category', data: points.map(p => p.label), boundaryGap: false,
+      axisLine: { lineStyle: { color: '#2a3341' } }, axisLabel: baseText
+    },
+    yAxis: {
+      type: 'value', name: 'ms', nameTextStyle: baseText,
+      splitLine: { lineStyle: { color: '#1f2731' } }, axisLabel: baseText
+    },
+    series: [
+      {
+        name: 'P95', type: 'line', smooth: true, symbol: 'circle', symbolSize: 3,
+        lineStyle: { width: 1.6, color: '#f59e0b' },
+        data: points.map(p => p.p95_ms)
+      },
+      {
+        name: '平均', type: 'line', smooth: true, symbol: 'circle', symbolSize: 3,
+        lineStyle: { width: 1.2, color: '#2dd4bf' },
+        data: points.map(p => p.avg_ms)
+      }
+    ]
+  }, true);
+}
+
+function renderRoutes(routes) {
+  const box = document.getElementById('route-table');
+  if (!routes || !routes.length) {
+    box.innerHTML = '<div class="empty">暂无数据</div>';
+    return;
+  }
+  const max = routes[0].total || 1;
+  const rows = routes.map(r => `
+    <tr>
+      <td>${r.route}</td>
+      <td class="num">${r.total}</td>
+      <td style="width:38%"><div class="bar" style="width:${Math.round(r.total / max * 100)}%"></div></td>
+    </tr>`).join('');
+  box.innerHTML = `<table>
+    <thead><tr><th>路由</th><th style="text-align:right">请求数</th><th>占比</th></tr></thead>
+    <tbody>${rows}</tbody></table>`;
+}
+
+function breakerClass(state) {
+  if (state === 'open') return 'bad';
+  if (state === 'half_open') return 'warn';
+  return 'ok';
+}
+
+function render(payload) {
+  const points = payload.points || [];
+  renderQps(points);
+  renderLatency(points);
+  renderReject(payload.reject_reasons);
+  renderRoutes(payload.routes);
+
+  const total = points.reduce((s, p) => s + p.total, 0);
+  const rejects = points.reduce((s, p) => s + p.rejects, 0);
+  // 最后一分钟通常还没采到样本，取最近一个“有样本”的点，否则 P95 会显示成 —
+  const last = points.slice().reverse().find(p => p.samples > 0)
+    || points[points.length - 1] || {};
+  document.getElementById('kpi-total').textContent = total.toLocaleString();
+  document.getElementById('kpi-reject').textContent = rejects.toLocaleString();
+  document.getElementById('kpi-reject-rate').textContent =
+    total ? (rejects / total * 100).toFixed(2) + '%' : '0.00%';
+  document.getElementById('kpi-p95').textContent =
+    last.p95_ms == null ? '—' : last.p95_ms.toFixed(1) + ' ms';
+  document.getElementById('kpi-window').textContent = `最近 ${payload.window_minutes || 15} 分钟`;
+
+  const breaker = payload.breaker || {};
+  const dot = document.getElementById('breaker-dot');
+  dot.className = 'dot ' + breakerClass(breaker.state);
+  document.getElementById('breaker-text').textContent =
+    `熔断 ${breaker.state || '—'}（失败 ${breaker.failures ?? 0}/${breaker.total ?? 0}）`;
+
+  const sampler = payload.sampler || {};
+  document.getElementById('sampler-text').textContent =
+    sampler.last_error ? '采样异常：' + sampler.last_error
+                       : `采样 ${sampler.interval_s}s · ${sampler.ticks} 次`;
+  if (payload.upstream) {
+    document.getElementById('upstream').textContent = 'upstream ' + payload.upstream;
+  }
+  if (params.get('debug') === '1') {
+    document.getElementById('footer').textContent =
+      'debug points=' + points.length +
+      ' last=' + JSON.stringify(last) +
+      ' series2xx=' + JSON.stringify(points.map(p => ((p.classes || {})['2xx'] || 0)));
+  }
+}
+
+if (!token) {
+  document.getElementById('footer').textContent =
+    '缺少访问令牌：请在地址后加 ?token=你的管理令牌（默认 dev-admin）';
+} else {
+  fetch('/observability/series?minutes=' + windowMinutes + '&token=' + encodeURIComponent(token))
+    .then(r => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)))
+    .then(render)
+    .catch(err => {
+      document.getElementById('footer').textContent = '首次加载失败：' + err.message;
+    });
+
+  const source = new EventSource(
+    '/observability/stream?minutes=' + windowMinutes + '&token=' + encodeURIComponent(token)
+  );
+  source.onopen = () => {
+    document.getElementById('conn-dot').className = 'dot ok';
+    document.getElementById('conn-label').textContent = '实时连接';
+  };
+  source.onmessage = event => {
+    try { render(JSON.parse(event.data)); } catch (e) { /* 单帧解析失败不致命 */ }
+  };
+  source.onerror = () => {
+    document.getElementById('conn-dot').className = 'dot bad';
+    document.getElementById('conn-label').textContent = '连接中断，正在重连';
+  };
+}
+</script>
+</body>
+</html>

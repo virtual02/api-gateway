@@ -1,4 +1,4 @@
-"""熔断状态机：closed -> open -> half_open -> closed，状态存在 Redis 里，跳实例共享。"""
+"""熔断状态机：closed -> open -> half_open -> closed，状态存在 Redis 里，跨实例共享。"""
 
 from __future__ import annotations
 
